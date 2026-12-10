@@ -3,11 +3,11 @@
 SignFlow is a real-time American Sign Language (ASL) alphabet translator desktop application built with **YOLOv8 / YOLO11 (Ultralytics)**, **OpenCV**, **PySide6**, and **offline Text-to-Speech (Windows SAPI5 / pyttsx3)**.
 
 ## Features
-- **Live ASL Recognition**: Real-time webcam capture (`cv2.VideoCapture` threaded zero-queue buffer) feeding frames to CUDA/CPU YOLO object detection.
-- **Flicker & Jitter Suppression**: Velocity-adaptive **One-Euro Filter** on bounding-box coordinates (`x1, y1, x2, y2`), confidence-weighted temporal majority voting, and grace-frame persistence to maintain stable boxes >= 15 FPS.
-- **Hands-Free & Manual Transcription**: Add detected letters manually or enable **Auto-add** dwell timer (`1.1s` default), undo/space/clear, copy to clipboard, and save session logs.
-- **Text-to-Speech Audio**: Non-blocking background TTS worker for speaking single words or full transcripts aloud.
-- **End-to-End Fine-Tuning Pipeline**: Includes dataset conversion, webcam sample collector, YOLOv8 fine-tuning (`fliplr=0.0` ASL-safe augmentations), ONNX export, and 60-frame FPS benchmarking.
+- **Live ASL Recognition**: Uses a webcam to capture hand signs and recognise American Sign Language (ASL) letters instantly.
+- **Stable Detection**: Reduces shaking and flickering of detection boxes so that recognised hand signs appear more smoothly and clearly.
+- **Automatic and Manual Text Input**: Users can add recognised letters manually or turn on Auto-add to automatically add a letter after a short waiting time. Users can also undo, add spaces, clear text, copy text and save their transcription history.
+- **Text-to-Speech**: Converts recognised letters or completed sentences into spoken audio, allowing users to hear the transcribed text.
+- **Model Training and Testing**: Includes tools to prepare training images, collect webcam samples, train the recognition model, convert it into different formats and test its recognition speed and performance.
 
 ## Quick Start
 
