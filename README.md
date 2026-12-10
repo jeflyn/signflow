@@ -16,24 +16,3 @@ Launch the desktop application:
 ```powershell
 .\.venv\Scripts\python.exe run_signflow.py
 ```
-
-## Fine-Tuning YOLOv8 on an ASL Dataset
-
-1. **Convert a folder-per-letter ASL dataset (`A/..Z/`) to YOLO format**:
-   ```powershell
-   .\.venv\Scripts\python.exe -c "from pathlib import Path; from signflow.training.dataset import convert_folder_dataset_to_yolo; convert_folder_dataset_to_yolo(Path('path/to/asl_alphabet_train'))"
-   ```
-   Or collect custom webcam samples per letter:
-   ```powershell
-   .\.venv\Scripts\python.exe -m signflow.training.collect_data --letter A --count 40
-   ```
-
-2. **Fine-tune YOLOv8n and export ONNX**:
-   ```powershell
-   .\.venv\Scripts\python.exe -m signflow.training.train_asl --data data/asl_yolo/data.yaml --model yolov8n.pt --epochs 35 --imgsz 416
-   ```
-
-3. **Benchmark inference throughput**:
-   ```powershell
-   .\.venv\Scripts\python.exe -m signflow.training.train_asl --benchmark models/asl_yolov8n.pt --imgsz 416
-   ```
