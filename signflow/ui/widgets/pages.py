@@ -410,6 +410,17 @@ class SettingsPage(QWidget):
         self.dwell_spin.setSingleStep(0.1)
         self.dwell_spin.setValue(config.auto_add_dwell_sec)
 
+        self.insert_conf_spin = QDoubleSpinBox()
+        self.insert_conf_spin.setRange(0.50, 0.95)
+        self.insert_conf_spin.setSingleStep(0.05)
+        self.insert_conf_spin.setValue(config.min_insert_confidence)
+
+        self.agreement_spin = QSpinBox()
+        self.agreement_spin.setRange(50, 100)
+        self.agreement_spin.setSingleStep(5)
+        self.agreement_spin.setSuffix("%")
+        self.agreement_spin.setValue(int(round(config.vote_agreement_ratio * 100)))
+
         path_row = QHBoxLayout()
         self.custom_path_edit = QLineEdit(config.custom_model_path)
         self.custom_path_edit.setPlaceholderText("Optional path to custom .pt or .onnx weights")
@@ -424,6 +435,8 @@ class SettingsPage(QWidget):
         det_form.addRow("", self.half_chk)
         det_form.addRow("", self.smooth_chk)
         det_form.addRow("Temporal vote window (frames)", self.vote_spin)
+        det_form.addRow("Minimum insertion confidence", self.insert_conf_spin)
+        det_form.addRow("Minimum temporal agreement", self.agreement_spin)
         det_form.addRow("Auto-add hold delay (sec)", self.dwell_spin)
         det_form.addRow("Custom weights path", path_row)
         root.addWidget(det_card)
@@ -491,6 +504,8 @@ class SettingsPage(QWidget):
         self._config.use_half = self.half_chk.isChecked()
         self._config.smoothing_enabled = self.smooth_chk.isChecked()
         self._config.vote_window = self.vote_spin.value()
+        self._config.min_insert_confidence = float(self.insert_conf_spin.value())
+        self._config.vote_agreement_ratio = float(self.agreement_spin.value()) / 100.0
         self._config.auto_add_dwell_sec = float(self.dwell_spin.value())
         self._config.custom_model_path = self.custom_path_edit.text().strip()
         self._config.tts_enabled = self.tts_chk.isChecked()

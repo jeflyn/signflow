@@ -56,6 +56,10 @@ class AppConfig:
     target_fps: int = 30
     mirror_feed: bool = True
 
+    # Letter insertion quality gates
+    min_insert_confidence: float = 0.65
+    vote_agreement_ratio: float = 0.70
+
     # Vision engine selection: "auto", "yolov8n", "yolov8s", "onnx", "custom", "demo"
     vision_engine: str = "auto"
     custom_model_path: str = ""

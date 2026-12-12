@@ -48,6 +48,8 @@ class TranslationPipeline(QThread):
             grace_frames=config.hold_grace_frames,
             dwell_sec=config.auto_add_dwell_sec,
             cooldown_sec=config.auto_add_cooldown_sec,
+            min_insert_confidence=config.min_insert_confidence,
+            vote_agreement_ratio=config.vote_agreement_ratio,
         )
         self._stop_flag = False
         self._stream: Optional[WebcamStream] = None
@@ -70,6 +72,8 @@ class TranslationPipeline(QThread):
             grace_frames=config.hold_grace_frames,
             dwell_sec=config.auto_add_dwell_sec,
             cooldown_sec=config.auto_add_cooldown_sec,
+            min_insert_confidence=config.min_insert_confidence,
+            vote_agreement_ratio=config.vote_agreement_ratio,
         )
 
     def run(self) -> None:
