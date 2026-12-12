@@ -73,8 +73,19 @@ class CameraViewport(QWidget):
         )
         self.telemetry_badge.hide()
 
+        self.auto_status_badge = QLabel("")
+        self.auto_status_badge.setAlignment(Qt.AlignCenter)
+        self.auto_status_badge.setStyleSheet(
+            "background-color: rgba(17, 25, 23, 0.78); "
+            "border: 1px solid rgba(255, 255, 255, 0.14); "
+            "border-radius: 13px; color: #E5E7EB; "
+            "font-size: 11.5px; font-weight: 600; padding: 5px 12px;"
+        )
+        self.auto_status_badge.hide()
+
         top_row.addWidget(self.mode_badge)
         top_row.addStretch()
+        top_row.addWidget(self.auto_status_badge)
         top_row.addWidget(self.telemetry_badge)
         root.addLayout(top_row)
 
@@ -179,6 +190,10 @@ class CameraViewport(QWidget):
         color = "#34D399" if is_ready else "#FBBF24"
         self.mode_icon.setPixmap(svg_pixmap("check" if is_ready else "info", color=color, size=13))
 
+    def set_auto_add_status(self, text: str = "") -> None:
+        self.auto_status_badge.setText(text)
+        self.auto_status_badge.setVisible(bool(text) and self._is_live)
+
     def set_live_state(self, is_live: bool) -> None:
         self._is_live = is_live
         self.placeholder.setVisible(not is_live)
@@ -187,6 +202,7 @@ class CameraViewport(QWidget):
         if not is_live:
             self._frame = None
             self.telemetry_badge.setText("")
+            self.set_auto_add_status("")
         self.update()
 
     def update_frame(self, qimage: QImage, latency_ms: float, device_label: str) -> None:

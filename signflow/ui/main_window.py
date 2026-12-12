@@ -100,6 +100,7 @@ class SignFlowWindow(QMainWindow):
         self.pipeline.error_occurred.connect(self._on_pipeline_error)
 
         self._current_detection: Optional[Detection] = None
+        self._committed_auto_letter: Optional[str] = None
         self._transcript_chars: list[str] = []
         self._dl_worker: Optional[_DownloadModelWorker] = None
         self._bench_worker: Optional[_BenchmarkWorker] = None
@@ -618,6 +619,11 @@ class SignFlowWindow(QMainWindow):
         self._current_detection = packet.detection
         if packet.detection is None:
             self._set_prediction_idle_visual()
+            self._committed_auto_letter = None
+            if self.config.auto_add_enabled:
+                self.viewport.set_auto_add_status("Waiting for sign")
+            else:
+                self.viewport.set_auto_add_status("")
         else:
             det = packet.detection
             pct = int(round(det.confidence * 100))
@@ -629,11 +635,36 @@ class SignFlowWindow(QMainWindow):
             )
             self.pred_conf_lbl.setText(f"{pct}%")
             self.conf_bar.setValue(pct)
-            self.add_letter_btn.setEnabled(True)
-            self.add_letter_btn.setIcon(svg_icon("check", color="#FFFFFF", size=15))
+            can_add = (
+                det.confidence >= self.config.min_insert_confidence
+                and det.agreement_ratio >= self.config.vote_agreement_ratio
+            )
+            self.add_letter_btn.setEnabled(can_add)
+            icon_color = "#FFFFFF" if can_add else "#9CA3AF"
+            self.add_letter_btn.setIcon(svg_icon("check", color=icon_color, size=15))
+
+            if self.config.auto_add_enabled:
+                agreement_pct = int(round(det.agreement_ratio * 100))
+                hold_pct = int(round(det.dwell_progress * 100))
+                if self._committed_auto_letter == det.label:
+                    self.viewport.set_auto_add_status(
+                        f"{det.label} added - change sign or remove hand"
+                    )
+                elif not can_add:
+                    self.viewport.set_auto_add_status(
+                        f"Hold steady - {agreement_pct}% agreement"
+                    )
+                elif det.dwell_progress >= 1.0:
+                    self.viewport.set_auto_add_status("Ready to add")
+                else:
+                    self.viewport.set_auto_add_status(f"Hold steady {hold_pct}%")
 
         if packet.auto_commit_letter:
+            self._committed_auto_letter = packet.auto_commit_letter
             self._append_letter(packet.auto_commit_letter)
+            self.viewport.set_auto_add_status(
+                f"{packet.auto_commit_letter} added - change sign or remove hand"
+            )
 
         if self.stack.currentIndex() == 2:
             self.performance_page.update_telemetry(
@@ -678,7 +709,12 @@ class SignFlowWindow(QMainWindow):
         self.save_btn.setEnabled(has_text)
 
     def _add_current_letter(self) -> None:
-        if self._current_detection is not None:
+        if self._current_detection is None:
+            return
+        if (
+            self._current_detection.confidence >= self.config.min_insert_confidence
+            and self._current_detection.agreement_ratio >= self.config.vote_agreement_ratio
+        ):
             self._append_letter(self._current_detection.label)
 
     def _append_letter(self, letter: str) -> None:
@@ -748,6 +784,9 @@ class SignFlowWindow(QMainWindow):
 
     def _on_auto_add_toggled(self, checked: bool) -> None:
         self.config.auto_add_enabled = checked
+        if not checked:
+            self._committed_auto_letter = None
+            self.viewport.set_auto_add_status("")
         self.config.save()
         self.pipeline.apply_config(self.config)
 
@@ -757,6 +796,9 @@ class SignFlowWindow(QMainWindow):
 
     def _on_settings_applied(self, cfg: AppConfig) -> None:
         self.config = cfg
+        if not cfg.auto_add_enabled:
+            self._committed_auto_letter = None
+            self.viewport.set_auto_add_status("")
         self.tts.enabled = cfg.tts_enabled
         self.tts.rate = cfg.tts_rate
         self.viewport.sync_toggles(

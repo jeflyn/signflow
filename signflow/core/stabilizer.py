@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 
+
 @dataclass
 class Detection:
     """Single hand-sign detection output."""
@@ -26,6 +27,7 @@ class Detection:
     bbox: tuple[float, float, float, float]  # x1, y1, x2, y2 in pixel coords
     dwell_progress: float = 0.0
     is_ghost: bool = False  # True when held across brief missed frames
+    agreement_ratio: float = 0.0
 
 
 class _LowPassFilter:
@@ -101,6 +103,8 @@ class PredictionStabilizer:
         grace_frames: int = 4,
         dwell_sec: float = 1.1,
         cooldown_sec: float = 1.4,
+        min_insert_confidence: float = 0.65,
+        vote_agreement_ratio: float = 0.70,
     ) -> None:
         self.enabled = enabled
         self.min_cutoff = min_cutoff
@@ -109,6 +113,8 @@ class PredictionStabilizer:
         self.grace_frames = max(0, grace_frames)
         self.dwell_sec = max(0.3, dwell_sec)
         self.cooldown_sec = max(0.3, cooldown_sec)
+        self.min_insert_confidence = min(1.0, max(0.0, min_insert_confidence))
+        self.vote_agreement_ratio = min(1.0, max(0.0, vote_agreement_ratio))
 
         self._box_filters = [
             OneEuroFilter(min_cutoff=min_cutoff, beta=beta) for _ in range(4)
@@ -119,6 +125,7 @@ class PredictionStabilizer:
 
         self._dwell_label: str = ""
         self._dwell_started_at: float = 0.0
+        self._committed_for_current_sign: bool = False
         self._last_auto_commit_at: float = 0.0
         self._last_auto_commit_label: str = ""
 
@@ -131,6 +138,8 @@ class PredictionStabilizer:
         grace_frames: int,
         dwell_sec: float,
         cooldown_sec: float,
+        min_insert_confidence: float,
+        vote_agreement_ratio: float,
     ) -> None:
         self.enabled = enabled
         self.min_cutoff = min_cutoff
@@ -144,6 +153,8 @@ class PredictionStabilizer:
         self.grace_frames = max(0, grace_frames)
         self.dwell_sec = max(0.3, dwell_sec)
         self.cooldown_sec = max(0.3, cooldown_sec)
+        self.min_insert_confidence = min(1.0, max(0.0, min_insert_confidence))
+        self.vote_agreement_ratio = min(1.0, max(0.0, vote_agreement_ratio))
 
     def reset(self) -> None:
         for f in self._box_filters:
@@ -153,6 +164,7 @@ class PredictionStabilizer:
         self._missed_streak = 0
         self._dwell_label = ""
         self._dwell_started_at = 0.0
+        self._committed_for_current_sign = False
 
     def update(
         self,
@@ -192,12 +204,19 @@ class PredictionStabilizer:
         self._missed_streak = 0
 
         if not self.enabled:
-            dwell_progress, auto_letter = self._update_dwell(raw.label, ts)
+            agreement_ratio = 1.0
+            dwell_progress, auto_letter = self._update_dwell(
+                raw.label,
+                raw.confidence,
+                agreement_ratio,
+                ts,
+            )
             det = Detection(
                 label=raw.label,
                 confidence=raw.confidence,
                 bbox=raw.bbox,
                 dwell_progress=dwell_progress,
+                agreement_ratio=agreement_ratio,
             )
             self._last_detection = det
             return det, auto_letter
@@ -243,8 +262,14 @@ class PredictionStabilizer:
 
         matching_confs = [c for lbl, c in self._history if lbl == stable_label]
         stable_conf = sum(matching_confs) / max(1, len(matching_confs))
+        agreement_ratio = len(matching_confs) / len(self._history)
 
-        dwell_progress, auto_letter = self._update_dwell(stable_label, ts)
+        dwell_progress, auto_letter = self._update_dwell(
+            stable_label,
+            stable_conf,
+            agreement_ratio,
+            ts,
+        )
 
         det = Detection(
             label=stable_label,
@@ -252,24 +277,41 @@ class PredictionStabilizer:
             bbox=smooth_box,
             dwell_progress=dwell_progress,
             is_ghost=False,
+            agreement_ratio=agreement_ratio,
         )
         self._last_detection = det
         return det, auto_letter
 
-    def _update_dwell(self, label: str, ts: float) -> tuple[float, Optional[str]]:
+    def _update_dwell(
+        self,
+        label: str,
+        confidence: float,
+        agreement_ratio: float,
+        ts: float,
+    ) -> tuple[float, Optional[str]]:
         if label != self._dwell_label:
             self._dwell_label = label
+            self._dwell_started_at = ts
+            self._committed_for_current_sign = False
+            return 0.0, None
+
+        quality_ok = (
+            confidence >= self.min_insert_confidence
+            and agreement_ratio >= self.vote_agreement_ratio
+        )
+        if not quality_ok:
             self._dwell_started_at = ts
             return 0.0, None
 
         held_for = ts - self._dwell_started_at
         progress = min(1.0, held_for / self.dwell_sec)
 
-        if progress >= 1.0:
+        if progress >= 1.0 and not self._committed_for_current_sign:
             since_last = ts - self._last_auto_commit_at
             if since_last >= self.cooldown_sec:
                 self._last_auto_commit_at = ts
                 self._last_auto_commit_label = label
                 self._dwell_started_at = ts
+                self._committed_for_current_sign = True
                 return 1.0, label
         return progress, None
