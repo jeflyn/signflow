@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -19,6 +20,8 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QVBoxLayout,
     QWidget,
+    QScrollArea,
+    QPlainTextEdit,
 )
 
 from signflow.config import AppConfig, MODELS_DIR
@@ -31,7 +34,7 @@ from signflow.ui.theme import PALETTE, build_stylesheet, svg_icon, svg_pixmap
 from signflow.ui.widgets.camera_viewport import CameraViewport
 from signflow.ui.widgets.pages import PerformancePage, SessionHistoryPage, SettingsPage
 from signflow.ui.widgets.sidebar import Sidebar
-from signflow.ui.widgets.signing_guide import SigningGuideDialog
+from signflow.ui.widgets.signing_guide_panel import SigningGuidePanel
 
 
 class _DownloadModelWorker(QThread):
@@ -102,6 +105,7 @@ class SignFlowWindow(QMainWindow):
         self._current_detection: Optional[Detection] = None
         self._committed_auto_letter: Optional[str] = None
         self._transcript_chars: list[str] = []
+        self._transcript_undo_stack: list[tuple[str, int]] = []
         self._dl_worker: Optional[_DownloadModelWorker] = None
         self._bench_worker: Optional[_BenchmarkWorker] = None
 
@@ -125,7 +129,6 @@ class SignFlowWindow(QMainWindow):
         # Left sidebar
         self.sidebar = Sidebar()
         self.sidebar.page_selected.connect(self._switch_page)
-        self.sidebar.signing_guide_requested.connect(self._open_signing_guide)
         shell.addWidget(self.sidebar)
 
         # Right main column (TopHeader + Stacked Pages)
@@ -392,21 +395,38 @@ class SignFlowWindow(QMainWindow):
 
         transcript_box = QFrame()
         transcript_box.setObjectName("TranscriptBox")
-        transcript_box.setMinimumHeight(82)
+        transcript_box.setFixedHeight(96)
         tbox_lay = QVBoxLayout(transcript_box)
-        tbox_lay.setContentsMargins(14, 12, 14, 12)
-        self.transcript_lbl = QLabel("")
-        self.transcript_lbl.setWordWrap(True)
-        self.transcript_lbl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        self.transcript_lbl.setStyleSheet(
-            f"font-size: 17px; font-weight: 600; letter-spacing: 3px; color: {PALETTE['text_primary']};"
+        tbox_lay.setContentsMargins(10, 8, 10, 8)
+        self.transcript_lbl = QPlainTextEdit()
+        self.transcript_lbl.setReadOnly(True)
+
+        # Allow clicking and moving the text cursor.
+        self.transcript_lbl.setTextInteractionFlags(
+            Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard
         )
+        self.transcript_lbl.setCursorWidth(2)
+        self.transcript_lbl.setPlaceholderText(
+            "Your recognised letters appear here."
+        )
+        self.transcript_lbl.setFrameShape(QFrame.NoFrame)
+
+        self.transcript_lbl.setStyleSheet("""
+            QPlainTextEdit {
+                background: transparent;
+                border: none;
+                font-size: 14px;
+                font-weight: 500;
+                color: #111827;
+            }
+        """)
+
         tbox_lay.addWidget(self.transcript_lbl)
 
         # Primary 2-button row matching screenshot: Copy text | Undo
         btn_row1 = QHBoxLayout()
         btn_row1.setSpacing(8)
-        self.copy_btn = QPushButton("  Copy text")
+        self.copy_btn = QPushButton("  Copy Text")
         self.copy_btn.setObjectName("SecondaryButton")
         self.copy_btn.setCursor(Qt.PointingHandCursor)
         self.copy_btn.setIcon(svg_icon("copy", color="#374151", size=14))
@@ -415,10 +435,29 @@ class SignFlowWindow(QMainWindow):
         self.undo_btn = QPushButton("Undo")
         self.undo_btn.setObjectName("SecondaryButton")
         self.undo_btn.setCursor(Qt.PointingHandCursor)
-        self.undo_btn.clicked.connect(self._undo_letter)
+        self.undo_btn.clicked.connect(self._undo_transcript)
+        self.undo_btn.setToolTip("Undo the last text change")
+
+        self.delete_selected_btn = QPushButton("Delete")
+        self.delete_selected_btn.setObjectName("SecondaryButton")
+        self.delete_selected_btn.setCursor(Qt.PointingHandCursor)
+        self.delete_selected_btn.setFocusPolicy(Qt.NoFocus)
+        self.delete_selected_btn.setEnabled(False)
+        self.delete_selected_btn.setToolTip(
+            "Click immediately after the letter you want to delete"
+        )
+
+        self.delete_selected_btn.clicked.connect(
+            self._delete_selected_letters
+        )
+
+        self.transcript_lbl.cursorPositionChanged.connect(
+            self._update_delete_selected_button
+        )
 
         btn_row1.addWidget(self.copy_btn, 1)
         btn_row1.addWidget(self.undo_btn, 1)
+        btn_row1.addWidget(self.delete_selected_btn, 1)
 
         # Secondary utility row for Space, Text-to-Speech, and Save session
         btn_row2 = QHBoxLayout()
@@ -449,40 +488,9 @@ class SignFlowWindow(QMainWindow):
         trans_lay.addLayout(btn_row2)
         right_col.addWidget(trans_card)
 
-        # 3. Signing tip card (warm cream/amber)
-        tip_card = QFrame()
-        tip_card.setObjectName("TipCard")
-        tip_lay = QHBoxLayout(tip_card)
-        tip_lay.setContentsMargins(16, 14, 16, 14)
-        tip_lay.setSpacing(12)
-
-        tip_icon_box = QLabel()
-        tip_icon_box.setFixedSize(32, 32)
-        tip_icon_box.setAlignment(Qt.AlignCenter)
-        tip_icon_box.setStyleSheet(
-            f"background-color: {PALETTE['bg_tip_icon']}; border-radius: 8px;"
-        )
-        tip_icon_box.setPixmap(svg_pixmap("hand_logo", color="#B45309", size=17))
-
-        tip_text_col = QVBoxLayout()
-        tip_text_col.setSpacing(3)
-        tip_title = QLabel("Signing tip")
-        tip_title.setStyleSheet(
-            f"font-size: 12.5px; font-weight: 700; color: {PALETTE['text_primary']};"
-        )
-        tip_body = QLabel(
-            "Hold each sign steady for a moment. Keep your palm facing the camera and avoid busy backgrounds."
-        )
-        tip_body.setWordWrap(True)
-        tip_body.setStyleSheet(
-            f"font-size: 11.5px; color: {PALETTE['text_secondary']}; line-height: 1.35;"
-        )
-        tip_text_col.addWidget(tip_title)
-        tip_text_col.addWidget(tip_body)
-
-        tip_lay.addWidget(tip_icon_box, 0, Qt.AlignTop)
-        tip_lay.addLayout(tip_text_col, 1)
-        right_col.addWidget(tip_card)
+        # Collapsible signing guide below Live transcript.
+        self.signing_guide_panel = SigningGuidePanel()
+        right_col.addWidget(self.signing_guide_panel)
 
         right_col.addStretch()
 
@@ -490,7 +498,19 @@ class SignFlowWindow(QMainWindow):
         wrapper.setMinimumWidth(320)
         wrapper.setMaximumWidth(385)
         wrapper.setLayout(right_col)
-        main_lay.addWidget(wrapper, 3)
+
+        # Scroll the right-hand cards without scrolling the camera.
+        self.live_side_scroll = QScrollArea()
+        self.live_side_scroll.setWidgetResizable(True)
+        self.live_side_scroll.setFrameShape(QFrame.NoFrame)
+        self.live_side_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarAlwaysOff
+        )
+        self.live_side_scroll.setMinimumWidth(340)
+        self.live_side_scroll.setMaximumWidth(405)
+        self.live_side_scroll.setWidget(wrapper)
+
+        main_lay.addWidget(self.live_side_scroll, 3)
 
         return page
 
@@ -580,10 +600,6 @@ class SignFlowWindow(QMainWindow):
                 self.detector.device_label,
                 self.config.smoothing_enabled,
             )
-
-    def _open_signing_guide(self) -> None:
-        dlg = SigningGuideDialog(self)
-        dlg.exec()
 
     # --- Camera & Pipeline controls ---
 
@@ -691,22 +707,62 @@ class SignFlowWindow(QMainWindow):
     def _transcript_text(self) -> str:
         return "".join(self._transcript_chars)
 
-    def _refresh_transcript_ui(self) -> None:
+    def _refresh_transcript_ui(self, cursor_after=None) -> None:
         raw = self._transcript_text()
-        # Spaced letters visual matching screenshot's "H E L L O"
-        display = " ".join(
-            "·" if ch == " " else ch for ch in raw
-        )
-        self.transcript_lbl.setText(display if display else "—")
-        letter_only_count = len(raw.replace(" ", ""))
-        noun = "letter" if letter_only_count == 1 else "letters"
-        self.letter_count_lbl.setText(f"{letter_only_count} {noun}")
+        editor = self.transcript_lbl
 
-        has_text = len(self._transcript_chars) > 0
+        old_text = editor.toPlainText()
+        old_cursor = editor.textCursor()
+        position = old_cursor.position()
+        anchor = old_cursor.anchor()
+
+        following_end = (
+                not old_cursor.hasSelection()
+                and position == len(old_text)
+        )
+
+        if raw != old_text:
+            editor.blockSignals(True)
+            editor.setPlainText(raw)
+
+            cursor = editor.textCursor()
+
+            if cursor_after is not None:
+                cursor.setPosition(min(cursor_after, len(raw)))
+
+            elif following_end:
+                cursor.setPosition(len(raw))
+
+            else:
+                # Keep the cursor/selection when new letters arrive.
+                cursor.setPosition(min(anchor, len(raw)))
+                cursor.setPosition(
+                    min(position, len(raw)),
+                    QTextCursor.KeepAnchor,
+                )
+
+            editor.setTextCursor(cursor)
+            editor.blockSignals(False)
+
+        count = len(raw.replace(" ", ""))
+        noun = "letter" if count == 1 else "letters"
+
+        self.letter_count_lbl.setText(f"{count} {noun}")
+
+        has_text = bool(raw)
         self.copy_btn.setEnabled(has_text)
-        self.undo_btn.setEnabled(has_text)
+        self.undo_btn.setEnabled(bool(self._transcript_undo_stack))
         self.speak_btn.setEnabled(has_text)
         self.save_btn.setEnabled(has_text)
+
+        self._update_delete_selected_button()
+
+    def _update_delete_selected_button(self) -> None:
+        position = self.transcript_lbl.textCursor().position()
+
+        self.delete_selected_btn.setEnabled(
+            position > 0 and bool(self._transcript_text())
+        )
 
     def _add_current_letter(self) -> None:
         if self._current_detection is None:
@@ -717,26 +773,75 @@ class SignFlowWindow(QMainWindow):
         ):
             self._append_letter(self._current_detection.label)
 
+    def _remember_transcript(self) -> None:
+        """Save the text and cursor before changing the transcript."""
+        self._transcript_undo_stack.append((
+            self._transcript_text(),
+            self.transcript_lbl.textCursor().position(),
+        ))
+
+        # Keep the most recent 100 text changes.
+        if len(self._transcript_undo_stack) > 100:
+            del self._transcript_undo_stack[0]
+
     def _append_letter(self, letter: str) -> None:
+        if not letter:
+            return
+
+        self._remember_transcript()
         self._transcript_chars.append(letter)
         self._refresh_transcript_ui()
 
     def _add_space(self) -> None:
-        if self._transcript_chars and self._transcript_chars[-1] != " ":
-            last_word = self._transcript_text().split(" ")[-1]
-            self._transcript_chars.append(" ")
-            self._refresh_transcript_ui()
-            if self.config.auto_speak_words and last_word:
-                self._speak_text(last_word)
+        if (
+                not self._transcript_chars
+                or self._transcript_chars[-1] == " "
+        ):
+            return
 
-    def _undo_letter(self) -> None:
-        if self._transcript_chars:
-            self._transcript_chars.pop()
-            self._refresh_transcript_ui()
+        last_word = self._transcript_text().split(" ")[-1]
+
+        self._remember_transcript()
+        self._transcript_chars.append(" ")
+        self._refresh_transcript_ui()
+
+        if self.config.auto_speak_words and last_word:
+            self._speak_text(last_word)
+
+    def _delete_selected_letters(self) -> None:
+        position = self.transcript_lbl.textCursor().position()
+        raw = self._transcript_text()
+
+        if position <= 0 or position > len(raw):
+            return
+
+        self._remember_transcript()
+
+        # Delete the character immediately before the cursor.
+        self._transcript_chars = list(
+            raw[:position - 1] + raw[position:]
+        )
+
+        self._refresh_transcript_ui(cursor_after=position - 1)
+        self.transcript_lbl.setFocus()
 
     def _clear_transcript(self) -> None:
+        if not self._transcript_chars:
+            return
+
+        self._remember_transcript()
         self._transcript_chars.clear()
-        self._refresh_transcript_ui()
+        self._refresh_transcript_ui(cursor_after=0)
+
+    def _undo_transcript(self) -> None:
+        if not self._transcript_undo_stack:
+            return
+
+        text, position = self._transcript_undo_stack.pop()
+
+        self._transcript_chars = list(text)
+        self._refresh_transcript_ui(cursor_after=position)
+        self.transcript_lbl.setFocus()
 
     def _copy_text(self, text: str) -> None:
         if text.strip():
