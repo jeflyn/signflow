@@ -16,7 +16,6 @@ from signflow.ui.theme import PALETTE, svg_icon, svg_pixmap
 
 class Sidebar(QFrame):
     page_selected = Signal(str)
-    signing_guide_requested = Signal()
 
     NAV_ITEMS = [
         ("live", "Live translator", "camera"),
@@ -72,45 +71,54 @@ class Sidebar(QFrame):
 
         root.addStretch()
 
-        # "Practice makes progress" promo card
-        promo = QFrame()
-        promo.setObjectName("PromoCard")
-        promo_lay = QVBoxLayout(promo)
-        promo_lay.setContentsMargins(14, 14, 14, 14)
-        promo_lay.setSpacing(8)
+        # Signing tip pinned to the bottom of the sidebar.
+        tip_card = QFrame()
+        tip_card.setObjectName("TipCard")
 
-        promo_icon_box = QLabel()
-        promo_icon_box.setFixedSize(28, 28)
-        promo_icon_box.setAlignment(Qt.AlignCenter)
-        promo_icon_box.setStyleSheet(
-            f"background-color: #FFFFFF; border: 1px solid {PALETTE['border_promo']}; border-radius: 7px;"
-        )
-        promo_icon_box.setPixmap(svg_pixmap("sparkles", color=PALETTE["primary"], size=15))
+        tip_layout = QVBoxLayout(tip_card)
+        tip_layout.setContentsMargins(14, 14, 14, 14)
+        tip_layout.setSpacing(10)
 
-        promo_title = QLabel("Practice makes progress")
-        promo_title.setStyleSheet(
-            f"font-size: 12.5px; font-weight: 700; color: {PALETTE['text_primary']};"
-        )
+        tip_header = QHBoxLayout()
+        tip_header.setSpacing(8)
 
-        promo_desc = QLabel(
-            "Keep your hand centered and well-lit for the clearest results."
+        tip_icon = QLabel()
+        tip_icon.setFixedSize(30, 30)
+        tip_icon.setAlignment(Qt.AlignCenter)
+        tip_icon.setStyleSheet(
+            f"background-color: {PALETTE['bg_tip_icon']};"
+            "border-radius: 8px;"
         )
-        promo_desc.setWordWrap(True)
-        promo_desc.setStyleSheet(
-            f"font-size: 11.5px; color: {PALETTE['text_secondary']}; line-height: 1.35;"
+        tip_icon.setPixmap(
+            svg_pixmap("hand_logo", color="#B45309", size=17)
         )
 
-        guide_btn = QPushButton("View signing guide")
-        guide_btn.setObjectName("LinkButton")
-        guide_btn.setCursor(Qt.PointingHandCursor)
-        guide_btn.clicked.connect(self.signing_guide_requested.emit)
+        tip_title = QLabel("Signing tip")
+        tip_title.setStyleSheet(
+            f"color: {PALETTE['text_primary']};"
+            "font-size: 12.5px;"
+            "font-weight: 700;"
+        )
 
-        promo_lay.addWidget(promo_icon_box)
-        promo_lay.addWidget(promo_title)
-        promo_lay.addWidget(promo_desc)
-        promo_lay.addSpacing(2)
-        promo_lay.addWidget(guide_btn)
-        root.addWidget(promo)
+        tip_header.addWidget(tip_icon)
+        tip_header.addWidget(tip_title)
+        tip_header.addStretch()
+
+        tip_body = QLabel(
+            "Hold each sign steady for a moment. "
+            "Keep your hand centered and well-lit, "
+            "and avoid busy backgrounds."
+        )
+        tip_body.setWordWrap(True)
+        tip_body.setStyleSheet(
+            f"color: {PALETTE['text_secondary']};"
+            "font-size: 11.5px;"
+        )
+
+        tip_layout.addLayout(tip_header)
+        tip_layout.addWidget(tip_body)
+
+        root.addWidget(tip_card)
 
         self.set_active_page("live", emit=False)
 
