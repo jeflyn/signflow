@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
@@ -509,23 +509,52 @@ class SignFlowWindow(QMainWindow):
         self.live_side_scroll.setMinimumWidth(340)
         self.live_side_scroll.setMaximumWidth(405)
         self.live_side_scroll.setWidget(wrapper)
+        self.signing_guide_panel.toggle_btn.toggled.connect(self._reveal_guide)
+        self.signing_guide_panel.letter_group.buttonClicked.connect(
+            self._reveal_reference
+        )
 
         main_lay.addWidget(self.live_side_scroll, 3)
 
         return page
 
+    def _reveal_guide(self, expanded: bool) -> None:
+        if expanded:
+            # Let the scroll area recalculate its range after the panel opens.
+            QTimer.singleShot(0, lambda: self.live_side_scroll.ensureWidgetVisible(
+                self.signing_guide_panel, 0, 8
+            ))
+
+    def _reveal_reference(self) -> None:
+        QTimer.singleShot(0, lambda: self.live_side_scroll.ensureWidgetVisible(
+            self.signing_guide_panel.reference, 0, 8
+        ))
+
     def _init_vision_engine(self) -> None:
         self._populate_engine_combo()
+        self._load_engine(self.config.vision_engine)
+
+    def _load_engine(self, key: str) -> bool:
+        # Avoid changing model state while the worker is running inference.
+        restart = self.pipeline.isRunning()
+        if restart:
+            self.stop_camera()
+            if self.pipeline.isRunning():
+                self._sync_engine_combo_selection()
+                self.banner_lbl.setText("Camera is stopping. Select the model again when it stops.")
+                return False
         ok = self.detector.load_engine(
-            self.config.vision_engine,
+            key,
             custom_path=self.config.custom_model_path,
             use_half=self.config.use_half,
         )
-        if not ok and self.detector.load_error:
-            self.banner_lbl.setText(self.detector.load_error)
-
         self._sync_engine_combo_selection()
         self._refresh_engine_badges()
+        if not ok:
+            self.banner_lbl.setText(self.detector.load_error)
+        if restart and self.detector.is_ready:
+            self.start_camera()
+        return ok
 
     def _populate_engine_combo(self) -> None:
         self.engine_combo.blockSignals(True)
@@ -560,14 +589,14 @@ class SignFlowWindow(QMainWindow):
                 "open-source ASL YOLO weights from Hugging Face, or train with train_asl.py."
             )
         else:
-            name = self.detector.model_path.stem if self.detector.model_path else "YOLOv8 ASL"
+            name = self.detector.model_path.name if self.detector.model_path else "YOLOv8 ASL"
             short_dev = "CUDA" if "CUDA" in self.detector.device_label else self.detector.device_label
             self.viewport.set_engine_badge(
                 f"{name} · {short_dev}", is_ready=True
             )
             self.banner_lbl.setText(
-                f"Live YOLOv8 pipeline active ({name} on {self.detector.device_label}): "
-                "OpenCV webcam capture, One-Euro bounding box smoothing, and temporal voting enabled."
+                f"{name} on {self.detector.device_label}  ·  {self.config.imgsz} px  ·  "
+                f"Smoothing {'on' if self.config.smoothing_enabled else 'off'}"
             )
             self.performance_page.model_status_lbl.setText(
                 f"Active model: {self.detector.model_path} ({self.detector.device_label})."
@@ -577,15 +606,9 @@ class SignFlowWindow(QMainWindow):
         key = self.engine_combo.itemData(index)
         if not key:
             return
-        self.config.vision_engine = key
-        self.config.save()
-        self.detector.load_engine(
-            key,
-            custom_path=self.config.custom_model_path,
-            use_half=self.config.use_half,
-        )
-        self.pipeline.stabilizer.reset()
-        self._refresh_engine_badges()
+        if self._load_engine(key):
+            self.config.vision_engine = key
+            self.config.save()
 
     def _switch_page(self, key: str) -> None:
         mapping = {"live": 0, "history": 1, "performance": 2, "settings": 3}
@@ -594,17 +617,25 @@ class SignFlowWindow(QMainWindow):
         self.page_title_lbl.setText(title)
         self.page_sub_lbl.setText(sub)
         if key == "performance":
-            self.performance_page.update_telemetry(
-                self.pipeline.fps_history,
-                self.pipeline.latency_history,
-                self.detector.device_label,
-                self.config.smoothing_enabled,
-            )
+            self._refresh_performance()
+
+    def _refresh_performance(self) -> None:
+        self.performance_page.update_telemetry(
+            self.pipeline.fps_history, self.pipeline.latency_history,
+            self.detector.device_label, self.config.smoothing_enabled,
+            self.pipeline.stats,
+        )
 
     # --- Camera & Pipeline controls ---
 
     def start_camera(self) -> None:
         if self.pipeline.isRunning():
+            return
+        if self._bench_worker is not None and self._bench_worker.isRunning():
+            QMessageBox.information(self, "Benchmark", "Wait for the benchmark to finish before starting the camera.")
+            return
+        if not self.detector.is_ready:
+            QMessageBox.warning(self, "Vision engine", self.detector.load_error or "Select an ASL model first.")
             return
         self.pipeline.apply_config(self.config)
         self.pipeline.start()
@@ -615,6 +646,8 @@ class SignFlowWindow(QMainWindow):
         self.pipeline.stop_pipeline()
 
     def _on_pipeline_status(self, running: bool, message: str) -> None:
+        if self.stack.currentIndex() == 2:
+            self._refresh_performance()
         self.viewport.set_live_state(running)
         self.cam_status_lbl.setText(message)
         self.cam_dot.setStyleSheet(
@@ -683,12 +716,7 @@ class SignFlowWindow(QMainWindow):
             )
 
         if self.stack.currentIndex() == 2:
-            self.performance_page.update_telemetry(
-                self.pipeline.fps_history,
-                self.pipeline.latency_history,
-                packet.device_label,
-                self.config.smoothing_enabled,
-            )
+            self._refresh_performance()
 
     def _set_prediction_idle_visual(self) -> None:
         self.pred_dot.setStyleSheet("color: #D1D5DB; font-size: 10px;")
@@ -806,7 +834,7 @@ class SignFlowWindow(QMainWindow):
         self._refresh_transcript_ui()
 
         if self.config.auto_speak_words and last_word:
-            self._speak_text(last_word)
+            self._speak_text(last_word, interrupt_pending=False)
 
     def _delete_selected_letters(self) -> None:
         position = self.transcript_lbl.textCursor().position()
@@ -847,26 +875,26 @@ class SignFlowWindow(QMainWindow):
         if text.strip():
             QApplication.clipboard().setText(text)
 
-    def _speak_text(self, text: str) -> None:
+    def _speak_text(self, text: str, *, interrupt_pending: bool = True) -> None:
         if not text.strip():
             return
         self.tts.enabled = self.config.tts_enabled
         self.tts.rate = self.config.tts_rate
-        self.tts.speak(text)
+        self.tts.speak(text, interrupt_pending=interrupt_pending)
 
     def _save_current_session(self, silent: bool = False) -> None:
         raw = self._transcript_text().strip()
         if not raw:
             return
-        dur, avg_fps, avg_lat, avg_conf = self.pipeline.session_summary()
-        eng_name = self.detector.model_path.stem if self.detector.model_path else "YOLOv8 ASL"
+        stats = self.pipeline.stats
+        dur, avg_fps, avg_lat, avg_conf = stats.summary()
         self.store.add_session(
             transcript=raw,
             duration_sec=dur,
             avg_fps=avg_fps,
             avg_latency_ms=avg_lat,
             avg_confidence=avg_conf,
-            engine_name=eng_name,
+            engine_name=stats.engine_name,
         )
         self.history_page.set_sessions(self.store.list_sessions())
         if not silent:
@@ -897,6 +925,7 @@ class SignFlowWindow(QMainWindow):
 
     def _on_auto_speak_toggled(self, checked: bool) -> None:
         self.config.auto_speak_words = checked
+        self.settings_page.auto_speak_chk.setChecked(checked)
         self.config.save()
 
     def _on_settings_applied(self, cfg: AppConfig) -> None:
@@ -929,9 +958,13 @@ class SignFlowWindow(QMainWindow):
     def _on_download_ok(self, path_str: str) -> None:
         self.performance_page.download_btn.setEnabled(True)
         self.performance_page.download_btn.setText("Download ASL Weights")
-        self.config.vision_engine = "auto"
+        key = f"pt:{Path(path_str).name}"
+        self._populate_engine_combo()
+        if not self._load_engine(key):
+            QMessageBox.warning(self, "Model unavailable", self.detector.load_error)
+            return
+        self.config.vision_engine = key
         self.config.save()
-        self._init_vision_engine()
         QMessageBox.information(
             self, "ASL Model Ready", f"Downloaded and activated ASL weights:\n{path_str}"
         )
@@ -942,6 +975,9 @@ class SignFlowWindow(QMainWindow):
         QMessageBox.warning(self, "Download Failed", f"Could not download ASL weights:\n{err}")
 
     def _run_benchmark(self) -> None:
+        if self.pipeline.isRunning():
+            QMessageBox.information(self, "Benchmark", "Stop the camera first so both tasks don't compete for CPU time.")
+            return
         if self.detector.model_path is None:
             QMessageBox.information(
                 self,
@@ -964,11 +1000,11 @@ class SignFlowWindow(QMainWindow):
         QMessageBox.information(
             self,
             "Benchmark Results",
-            f"Model: {self.detector.model_path.name if self.detector.model_path else 'YOLO'}\n"
-            f"Device: {self.detector.device_label}\n"
+            f"Model: {self._bench_worker.weights_path.name}\n"
             f"Input Size: {int(stats['imgsz'])} px\n"
             f"Average Latency: {stats['avg_ms']} ms / frame\n"
-            f"Throughput: {stats['fps']} FPS (Target >= 15 FPS)",
+            f"Synthetic inference: {stats['fps']} FPS\n"
+            "Check Pipeline FPS with the camera running for live performance.",
         )
 
     def _on_bench_err(self, err: str) -> None:

@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from signflow.config import AppConfig
+from signflow.core.pipeline import SessionStats
 from signflow.core.storage import SessionRecord
 from signflow.ui.theme import PALETTE, svg_icon
 
@@ -197,8 +198,7 @@ class SessionHistoryPage(QWidget):
             hdr.addStretch()
             hdr.addWidget(meta)
 
-            spaced = " ".join(list(rec.transcript)) if " " not in rec.transcript else rec.transcript
-            body = QLabel(spaced or "(Empty)")
+            body = QLabel(rec.transcript or "(Empty)")
             body.setWordWrap(True)
             body.setStyleSheet(
                 f"background-color: {PALETTE['bg_subtle']}; border-radius: 8px; "
@@ -253,6 +253,14 @@ class PerformancePage(QWidget):
         for card, _ in (self.kpi_fps, self.kpi_lat, self.kpi_dev, self.kpi_smooth):
             kpi_row.addWidget(card, 1)
         root.addLayout(kpi_row)
+        self.session_label = QLabel("Start the camera to measure session performance.")
+        self.session_label.setWordWrap(True)
+        self.session_label.setStyleSheet("font-size: 13px; color: #374151;")
+        self.session_label.setToolTip(
+            "Lowest FPS counts completed frames in each full second. "
+            "Skipped frames are older camera frames replaced before inference."
+        )
+        root.addWidget(self.session_label)
 
         # Charts
         chart_row = QHBoxLayout()
@@ -334,7 +342,17 @@ class PerformancePage(QWidget):
         lat_hist: deque[float],
         device_label: str,
         smoothing_on: bool,
+        stats: SessionStats,
     ) -> None:
+        if stats.frames:
+            elapsed, average, _, _ = stats.summary()
+            lowest = stats.min_fps if stats.min_fps is not None else "–"
+            self.session_label.setText(
+                f"Session: {elapsed:.0f} s    ·    Average: {average:.1f} FPS    ·    "
+                f"Lowest full second: {lowest} FPS    ·    Skipped frames: {stats.skipped}"
+            )
+        else:
+            self.session_label.setText("Start the camera to measure session performance.")
         self.fps_chart.set_values(fps_hist)
         self.lat_chart.set_values(lat_hist)
         if fps_hist:
@@ -385,7 +403,7 @@ class SettingsPage(QWidget):
         # Card 2: YOLOv8 Inference & Stabilization
         det_card, det_form = self._make_section("YOLOv8 Inference & Flicker Suppression")
         self.imgsz_combo = QComboBox()
-        for sz in (320, 416, 640):
+        for sz in (256, 288, 320, 416, 640):
             self.imgsz_combo.addItem(f"{sz} px", sz)
         idx = self.imgsz_combo.findData(config.imgsz)
         self.imgsz_combo.setCurrentIndex(max(0, idx))

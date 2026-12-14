@@ -63,7 +63,7 @@ class AppConfig:
     # Vision engine selection: "auto", "yolov8n", "yolov8s", "onnx", "custom", "demo"
     vision_engine: str = "auto"
     custom_model_path: str = ""
-    imgsz: int = 416
+    imgsz: int = 320
     conf_threshold: float = 0.45
     iou_threshold: float = 0.45
     use_half: bool = True
