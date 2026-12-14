@@ -7,8 +7,6 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Optional
 
-import cv2
-import numpy as np
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtGui import QImage
 
@@ -27,6 +25,52 @@ class FramePacket:
     inference_ms: float
     device_label: str
     auto_commit_letter: Optional[str] = None
+
+
+@dataclass
+class SessionStats:
+    """Count completed frames and skipped webcam samples across the entire run."""
+
+    started: float = 0.0
+    stopped: Optional[float] = None
+    frames: int = 0
+    skipped: int = 0
+    total_ms: float = 0.0
+    confidence_sum: float = 0.0
+    detections: int = 0
+    min_fps: Optional[int] = None
+    _second: int = 0
+    _count: int = 0
+
+    def _finish_seconds(self, now: float) -> None:
+        second = int(now - self.started)
+        if second > self._second:
+            count = self._count if second == self._second + 1 else 0
+            self.min_fps = count if self.min_fps is None else min(self.min_fps, count)
+            self._second, self._count = second, 0
+
+    def stop(self, now: float) -> None:
+        self.stopped = now
+        if self.frames:
+            self._finish_seconds(now)
+
+    def record(self, now: float, skipped: int, infer_ms: float, detection: Optional[Detection]) -> None:
+        self._finish_seconds(now)
+        self._count += 1
+        self.frames += 1
+        self.skipped += skipped
+        self.total_ms += infer_ms
+        if detection is not None and not detection.is_ghost:
+            self.confidence_sum += detection.confidence * 100
+            self.detections += 1
+
+    def summary(self) -> tuple[float, float, float, float]:
+        if not self.frames:
+            return 0.0, 0.0, 0.0, 0.0
+        end = self.stopped if self.stopped is not None else time.perf_counter()
+        duration = max(end - self.started, 1e-6)
+        return (duration, self.frames / duration, self.total_ms / self.frames,
+                self.confidence_sum / max(1, self.detections))
 
 
 class TranslationPipeline(QThread):
@@ -57,8 +101,7 @@ class TranslationPipeline(QThread):
         # Telemetry accumulators for Performance page & session summary
         self.fps_history: deque[float] = deque(maxlen=120)
         self.latency_history: deque[float] = deque(maxlen=120)
-        self.conf_history: deque[float] = deque(maxlen=240)
-        self.session_started_at: float = 0.0
+        self.stats = SessionStats()
 
     def apply_config(self, config: AppConfig) -> None:
         self.config = config
@@ -81,7 +124,7 @@ class TranslationPipeline(QThread):
         self.stabilizer.reset()
         self.fps_history.clear()
         self.latency_history.clear()
-        self.conf_history.clear()
+        self.stats = SessionStats()
 
         stream = WebcamStream(
             camera_index=self.config.camera_index,
@@ -96,7 +139,6 @@ class TranslationPipeline(QThread):
             return
 
         self._stream = stream
-        self.session_started_at = time.perf_counter()
         self.status_changed.emit(True, "Camera live")
 
         last_seq = -1
@@ -109,8 +151,11 @@ class TranslationPipeline(QThread):
                     self.msleep(4)
                     continue
 
-                last_seq = seq
                 now = time.perf_counter()
+                if last_seq < 0:
+                    self.stats.started = now
+                skipped = max(0, seq - last_seq - 1) if last_seq >= 0 else 0
+                last_seq = seq
 
                 raw_det, infer_ms = self.detector.predict(
                     frame,
@@ -128,12 +173,12 @@ class TranslationPipeline(QThread):
                     auto_add_enabled=self.config.auto_add_enabled,
                 )
 
-                rgb = cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB)
-                h, w, ch = rgb.shape
-                bytes_per_line = ch * w
-                qimg = QImage(rgb.data, w, h, bytes_per_line, QImage.Format_RGB888).copy()
-
-                frame_times.append(now)
+                # Keep a Qt-owned frame after the worker releases the OpenCV array.
+                h, w = annotated.shape[:2]
+                qimg = QImage(annotated.data, w, h, annotated.strides[0], QImage.Format_BGR888).copy()
+                completed = time.perf_counter()
+                self.stats.record(completed, skipped, infer_ms, stable_det)
+                frame_times.append(completed)
                 if len(frame_times) >= 2:
                     span = frame_times[-1] - frame_times[0]
                     pipeline_fps = (len(frame_times) - 1) / max(span, 1e-4)
@@ -142,8 +187,6 @@ class TranslationPipeline(QThread):
 
                 self.fps_history.append(pipeline_fps)
                 self.latency_history.append(infer_ms)
-                if stable_det is not None:
-                    self.conf_history.append(stable_det.confidence * 100.0)
 
                 packet = FramePacket(
                     qimage=qimg,
@@ -155,7 +198,10 @@ class TranslationPipeline(QThread):
                     auto_commit_letter=auto_letter if self.config.auto_add_enabled else None,
                 )
                 self.frame_ready.emit(packet)
+        except Exception as exc:
+            self.error_occurred.emit(f"Video processing failed: {exc}")
         finally:
+            self.stats.stop(time.perf_counter())
             stream.stop()
             self._stream = None
             self.status_changed.emit(False, "Camera off")
@@ -167,8 +213,4 @@ class TranslationPipeline(QThread):
 
     def session_summary(self) -> tuple[float, float, float, float]:
         """Return (duration_sec, avg_fps, avg_latency_ms, avg_confidence)."""
-        dur = max(0.0, time.perf_counter() - self.session_started_at) if self.session_started_at else 0.0
-        avg_fps = sum(self.fps_history) / len(self.fps_history) if self.fps_history else 0.0
-        avg_lat = sum(self.latency_history) / len(self.latency_history) if self.latency_history else 0.0
-        avg_conf = sum(self.conf_history) / len(self.conf_history) if self.conf_history else 0.0
-        return dur, avg_fps, avg_lat, avg_conf
+        return self.stats.summary()

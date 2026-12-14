@@ -64,6 +64,8 @@ class VisionDetector:
             return "No model loaded"
         if self._device.startswith("cuda") and self._gpu_name:
             return f"CUDA ({self._gpu_name})"
+        if self._model_path and self._model_path.suffix.lower() == ".onnx":
+            return "ONNX · CPU"
         return self._device.upper()
 
     @property
@@ -100,7 +102,7 @@ class VisionDetector:
             engines.append(
                 EngineInfo(
                     key=f"pt:{preferred_pt.name}",
-                    display_name=f"YOLOv8 ASL ({preferred_pt.stem})",
+                    display_name=f"PyTorch ({preferred_pt.stem})",
                     short_label=preferred_pt.stem,
                     device=dev_str,
                     model_path=preferred_pt,
@@ -113,7 +115,7 @@ class VisionDetector:
             if preferred_pt is not None and path == preferred_pt:
                 continue
             kind = "onnx" if path.suffix.lower() == ".onnx" else "pt"
-            label_prefix = "ONNX ASL" if kind == "onnx" else "YOLO ASL"
+            label_prefix = "ONNX" if kind == "onnx" else "PyTorch"
             engines.append(
                 EngineInfo(
                     key=f"{kind}:{fname}",
@@ -154,16 +156,18 @@ class VisionDetector:
     def load_engine(self, engine_key: str, custom_path: str = "", use_half: bool = True) -> bool:
         """Load the requested vision engine ('auto', 'pt:<file>', 'onnx:<file>', 'custom')."""
         self._load_error = ""
-        self._model = None
-        self._model_path = None
-        self._engine_key = ""
-
         local_models = discover_local_models()
 
         if engine_key in ("auto", "demo", ""):
             pt = self._pick_preferred_pt(local_models)
             onnx_p = self._pick_preferred_onnx(local_models)
             if pt is not None:
+                # Prefer a CPU export only when it belongs to the preferred model.
+                paired = local_models.get(pt.with_suffix(".onnx").name)
+                if paired and not self.check_hardware()[0]:
+                    if self._load_file(paired, f"onnx:{paired.name}", use_half):
+                        return True
+                    # The original checkpoint remains usable if ONNX fails to load.
                 engine_key = f"pt:{pt.name}"
             elif onnx_p is not None:
                 engine_key = f"onnx:{onnx_p.name}"
@@ -187,35 +191,42 @@ class VisionDetector:
             self._load_error = f"Model file not found: {target_path}"
             return False
 
+        return self._load_file(target_path, engine_key, use_half)
+
+    def _load_file(self, target_path: Path, engine_key: str, use_half: bool) -> bool:
         try:
             from ultralytics import YOLO
 
             cuda_ok, _ = self.check_hardware()
-            self._device = "cuda:0" if (cuda_ok and target_path.suffix.lower() == ".pt") else "cpu"
-            self._use_half = bool(use_half and self._device.startswith("cuda"))
+            device = "cuda:0" if (cuda_ok and target_path.suffix.lower() == ".pt") else "cpu"
+            half = bool(use_half and device.startswith("cuda"))
 
             model = YOLO(str(target_path), task="detect")
-            # Warm up with a tiny dummy frame so first webcam frame has zero JIT latency
+            # Warm up the default 4:3 camera path before starting the worker.
             if target_path.suffix.lower() == ".pt":
-                model.to(self._device)
+                model.to(device)
 
-            dummy = np.zeros((320, 320, 3), dtype=np.uint8)
+            dummy = np.zeros((480, 640, 3), dtype=np.uint8)
             model.predict(
                 dummy,
                 imgsz=320,
                 conf=0.5,
                 verbose=False,
-                device=self._device,
-                quantize="fp16" if self._use_half else None,
+                device=device,
+                quantize="fp16" if half else None,
             )
 
-            self._model = model
-            self._model_path = target_path
-            self._class_names = {
+            class_names = {
                 int(k): self._normalize_label(str(v))
                 for k, v in (model.names or {}).items()
             }
+            self._model = model
+            self._device = device
+            self._use_half = half
+            self._model_path = target_path
+            self._class_names = class_names
             self._engine_key = engine_key
+            self._load_error = ""
             return True
         except Exception as exc:
             self._load_error = f"Failed to load {target_path.name}: {exc}"
@@ -234,7 +245,7 @@ class VisionDetector:
     def predict(
         self,
         frame_bgr: np.ndarray,
-        imgsz: int = 416,
+        imgsz: int = 320,
         conf: float = 0.45,
         iou: float = 0.45,
     ) -> tuple[Optional[Detection], float]:
@@ -283,10 +294,10 @@ def draw_detection_overlay(
     auto_add_enabled: bool = False,
 ) -> np.ndarray:
     """Draw stabilized, anti-aliased SignFlow bounding box and letter badge onto frame."""
-    annotated = frame_bgr.copy()
     if detection is None:
-        return annotated
+        return frame_bgr
 
+    annotated = frame_bgr.copy()
     h, w = annotated.shape[:2]
     x1, y1, x2, y2 = detection.bbox
     ix1 = max(2, min(w - 4, int(round(x1))))
@@ -298,9 +309,10 @@ def draw_detection_overlay(
     primary = (40, 175, 245) if detection.is_ghost else (110, 165, 16)
 
     # Subtle translucent fill inside bounding box
-    overlay = annotated.copy()
-    cv2.rectangle(overlay, (ix1, iy1), (ix2, iy2), primary, thickness=-1)
-    cv2.addWeighted(overlay, 0.08, annotated, 0.92, 0, annotated)
+    region = annotated[iy1:iy2 + 1, ix1:ix2 + 1]
+    original = frame_bgr[iy1:iy2 + 1, ix1:ix2 + 1]
+    cv2.rectangle(annotated, (ix1, iy1), (ix2, iy2), primary, thickness=-1)
+    cv2.addWeighted(region, 0.08, original, 0.92, 0, region)
 
     # Crisp thin main border
     cv2.rectangle(annotated, (ix1, iy1), (ix2, iy2), primary, thickness=2, lineType=cv2.LINE_AA)

@@ -17,3 +17,28 @@ Launch the desktop application:
 ```powershell
 .\.venv\Scripts\python.exe run_signflow.py
 ```
+
+## CPU performance
+
+On CPU, automatic selection prefers the ONNX export matching the preferred PyTorch
+checkpoint. If that export is absent or fails to load, SignFlow falls back to
+PyTorch. CUDA machines prefer PyTorch. Select either format manually in **Vision
+engine**. The app remembers manual selections.
+
+Start with **640 × 480** capture and **320 px** YOLO input. For a live test, start
+the camera, sign for at least a minute, then stop and open **Performance**. Check
+the session average and the lowest count of processed frames in any complete
+one-second interval. Skipped frames are capture frames replaced by newer ones
+while the detector was busy. The synthetic benchmark measures inference alone.
+If the live rate dips below 15 FPS, try **288 px** or **256 px** and recheck
+recognition on similar signs.
+
+To rebuild the ONNX model from a trusted checkpoint, close the app and run:
+
+```powershell
+.\.venv\Scripts\python.exe -m signflow.training.train_asl --export-onnx models/asl_yolov8s.pt --imgsz 320
+```
+
+This writes a dynamic FP32 model beside the original checkpoint. Repeat after
+replacing the checkpoint to keep the formats in sync. The bundled model has
+25 classes (A–Y). Conversion preserves the labels and does not add Z.

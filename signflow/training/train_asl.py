@@ -3,12 +3,14 @@
 Usage (CLI):
     python -m signflow.training.train_asl --data data/asl_yolo/data.yaml --epochs 35 --imgsz 416
     python -m signflow.training.train_asl --download-pretrained
+    python -m signflow.training.train_asl --export-onnx models/asl_yolov8s.pt --imgsz 320
 """
 
 from __future__ import annotations
 
 import argparse
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -59,6 +61,30 @@ def download_pretrained_asl_model(
     shutil.copy2(cached, dest)
     log(f"Saved ASL model weights to {dest}")
     return dest
+
+
+def export_onnx_model(weights: Path, imgsz: int = 320) -> Path:
+    """Export FP32 weights for all input sizes supported by the camera settings."""
+    import onnxruntime as ort
+    from ultralytics import YOLO
+
+    if weights.suffix.lower() != ".pt" or not weights.is_file():
+        raise ValueError(f"Expected an existing PyTorch .pt file: {weights}")
+    target = weights.with_suffix(".onnx")
+    # Validate the export before replacing any existing, working model.
+    with tempfile.TemporaryDirectory(dir=weights.parent) as folder:
+        source = Path(folder) / weights.name
+        shutil.copyfile(weights, source)
+        exported = Path(YOLO(str(source), task="detect").export(
+            format="onnx", imgsz=imgsz, device="cpu", dynamic=True,
+            simplify=False, opset=17,
+        ))
+        session = ort.InferenceSession(str(exported), providers=["CPUExecutionProvider"])
+        if "names" not in session.get_modelmeta().custom_metadata_map:
+            raise ValueError("The exported model has no letter labels.")
+        del session
+        exported.replace(target)
+    return target
 
 
 def train_yolov8_asl(
@@ -121,37 +147,30 @@ def train_yolov8_asl(
     print(f"Saved fine-tuned weights to {final_pt}")
 
     if export_onnx:
-        trained_model = YOLO(str(final_pt))
-        exported = Path(
-            trained_model.export(format="onnx", imgsz=imgsz, simplify=True, dynamic=False)
-        )
-        final_onnx = MODELS_DIR / f"{output_name}.onnx"
-        if exported.exists() and exported != final_onnx:
-            shutil.copy2(exported, final_onnx)
+        final_onnx = export_onnx_model(final_pt, imgsz)
         print(f"Exported ONNX model to {final_onnx}")
 
     return final_pt
 
 
-def benchmark_model(weights_path: Path, imgsz: int = 416, runs: int = 60) -> dict[str, float]:
-    """Measure real-world inference FPS and latency for speed/accuracy optimization."""
+def benchmark_model(weights_path: Path, imgsz: int = 320, runs: int = 60) -> dict[str, float]:
+    """Time synthetic frames using the same inference backend as the live camera."""
     import time
     import numpy as np
-    import torch
-    from ultralytics import YOLO
+    from signflow.core.detector import VisionDetector
 
-    device = "cuda:0" if torch.cuda.is_available() else "cpu"
-    quantize = "fp16" if (torch.cuda.is_available() and weights_path.suffix.lower() == ".pt") else None
-    model = YOLO(str(weights_path), task="detect")
-    dummy = np.random.randint(0, 255, (480, 640, 3), dtype=np.uint8)
+    detector = VisionDetector()
+    if not detector.load_engine("custom", str(weights_path)):
+        raise RuntimeError(detector.load_error)
+    dummy = np.random.default_rng(42).integers(0, 256, (480, 640, 3), dtype=np.uint8)
 
     # Warm-up
     for _ in range(5):
-        model.predict(dummy, imgsz=imgsz, verbose=False, device=device, quantize=quantize)
+        detector.predict(dummy, imgsz=imgsz)
 
     t0 = time.perf_counter()
     for _ in range(runs):
-        model.predict(dummy, imgsz=imgsz, verbose=False, device=device, quantize=quantize)
+        detector.predict(dummy, imgsz=imgsz)
     elapsed = time.perf_counter() - t0
     avg_ms = (elapsed / runs) * 1000.0
     fps = runs / max(elapsed, 1e-6)
@@ -173,7 +192,12 @@ def main() -> None:
         help="Download verified open-source ASL YOLO weights from Hugging Face",
     )
     parser.add_argument("--benchmark", type=Path, default=None)
+    parser.add_argument("--export-onnx", type=Path, help="Convert existing .pt weights without training")
     args = parser.parse_args()
+
+    if args.export_onnx:
+        print(f"Exported {export_onnx_model(args.export_onnx, args.imgsz)}")
+        return
 
     if args.download_pretrained:
         dest = download_pretrained_asl_model()
