@@ -3,13 +3,13 @@
 import ast
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
-from signflow.config import MODELS_DIR
+from signflow.config import AppConfig, MODELS_DIR
 from signflow.core.detector import VisionDetector
-from signflow.core.pipeline import SessionStats
+from signflow.core.pipeline import SessionStats, TranslationPipeline
 from signflow.core.stabilizer import Detection
 
 
@@ -54,6 +54,32 @@ class TestOnnx(unittest.TestCase):
             actual = onnx.run(None, {onnx.get_inputs()[0].name: x})[0]
             np.testing.assert_allclose(actual[:, :4], expected[:, :4], atol=0.01, rtol=1e-4)
             np.testing.assert_allclose(actual[:, 4:], expected[:, 4:], atol=1e-5, rtol=1e-4)
+
+    def test_save_after_model_switch_uses_the_finished_run(self):
+        from signflow.ui.main_window import SignFlowWindow
+
+        detector = Mock(device_label="CPU")
+        pipeline = TranslationPipeline(AppConfig(), detector)
+        window = Mock(pipeline=pipeline, detector=detector)
+        window._transcript_text.return_value = "YES"
+        frame = np.zeros((48, 64, 3), dtype=np.uint8)
+        pipeline.frame_ready.connect(lambda packet: pipeline.stop_pipeline())
+        with patch("signflow.core.pipeline.WebcamStream") as webcam:
+            stream = webcam.return_value
+            stream.capture_fps = 30.0
+            for active, selected, latency in (
+                ("model.onnx", "model.pt", 25.0),
+                ("model.pt", "model.onnx", 90.0),
+            ):
+                detector.model_path = Path(active)
+                detector.predict.return_value = (None, latency)
+                stream.read_latest.side_effect = [(1, frame, 0.0)]
+                pipeline.run()
+                detector.model_path = Path(selected)
+                SignFlowWindow._save_current_session(window, silent=True)
+                saved = window.store.add_session.call_args.kwargs
+                self.assertEqual(saved["engine_name"], active)
+                self.assertEqual(saved["avg_latency_ms"], latency)
 
     def test_session_includes_early_frames_and_stalls(self):
         stats = SessionStats(started=10)

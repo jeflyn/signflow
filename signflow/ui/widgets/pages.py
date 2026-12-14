@@ -198,8 +198,7 @@ class SessionHistoryPage(QWidget):
             hdr.addStretch()
             hdr.addWidget(meta)
 
-            spaced = " ".join(list(rec.transcript)) if " " not in rec.transcript else rec.transcript
-            body = QLabel(spaced or "(Empty)")
+            body = QLabel(rec.transcript or "(Empty)")
             body.setWordWrap(True)
             body.setStyleSheet(
                 f"background-color: {PALETTE['bg_subtle']}; border-radius: 8px; "

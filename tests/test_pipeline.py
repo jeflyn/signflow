@@ -120,7 +120,6 @@ def test_illustrated_signing_guide() -> None:
                 assert view.image.accessibleDescription() == ASL_SIGN_HINTS[letter]
             assert panel._large_letter.text() == panel.letter_label.text() == letter
             assert panel._large_description.text() == panel.description_label.text() == ASL_SIGN_HINTS[letter]
-            assert panel._large_motion.isVisible() == (letter in "JZ")
 
         with tempfile.TemporaryDirectory() as empty, patch.object(guide, "ASL_IMAGE_DIR", Path(empty)):
             panel.letter_buttons["B"].click()

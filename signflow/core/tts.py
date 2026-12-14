@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import queue
+import sys
 import threading
+import time
 from typing import Optional
 
 
@@ -37,12 +39,16 @@ class TTSWorker:
             pass
 
         engine = None
+        use_external_loop = sys.platform == "win32"
         try:
             import pyttsx3
 
             engine = pyttsx3.init()
-            engine.setProperty("rate", self.rate)
-            engine.setProperty("volume", self.volume)
+            if use_external_loop:
+                # Restarting the SAPI5 loop for each word can stop the next
+                # utterance early. Prime one loop for the worker's lifetime.
+                engine.startLoop(False)
+                engine.iterate()
         except Exception:
             engine = None
 
@@ -63,7 +69,12 @@ class TTSWorker:
                     engine.setProperty("rate", self.rate)
                     engine.setProperty("volume", self.volume)
                     engine.say(text)
-                    engine.runAndWait()
+                    if use_external_loop:
+                        while self._running and engine.isBusy():
+                            engine.iterate()
+                            time.sleep(0.01)
+                    else:
+                        engine.runAndWait()
                     continue
                 except Exception:
                     pass
@@ -73,7 +84,10 @@ class TTSWorker:
 
         if engine is not None:
             try:
-                engine.stop()
+                if use_external_loop:
+                    engine.endLoop()
+                else:
+                    engine.stop()
             except Exception:
                 pass
         if com_initialized:

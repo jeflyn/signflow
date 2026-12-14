@@ -834,7 +834,7 @@ class SignFlowWindow(QMainWindow):
         self._refresh_transcript_ui()
 
         if self.config.auto_speak_words and last_word:
-            self._speak_text(last_word)
+            self._speak_text(last_word, interrupt_pending=False)
 
     def _delete_selected_letters(self) -> None:
         position = self.transcript_lbl.textCursor().position()
@@ -875,26 +875,26 @@ class SignFlowWindow(QMainWindow):
         if text.strip():
             QApplication.clipboard().setText(text)
 
-    def _speak_text(self, text: str) -> None:
+    def _speak_text(self, text: str, *, interrupt_pending: bool = True) -> None:
         if not text.strip():
             return
         self.tts.enabled = self.config.tts_enabled
         self.tts.rate = self.config.tts_rate
-        self.tts.speak(text)
+        self.tts.speak(text, interrupt_pending=interrupt_pending)
 
     def _save_current_session(self, silent: bool = False) -> None:
         raw = self._transcript_text().strip()
         if not raw:
             return
-        dur, avg_fps, avg_lat, avg_conf = self.pipeline.session_summary()
-        eng_name = self.detector.model_path.name if self.detector.model_path else "YOLOv8 ASL"
+        stats = self.pipeline.stats
+        dur, avg_fps, avg_lat, avg_conf = stats.summary()
         self.store.add_session(
             transcript=raw,
             duration_sec=dur,
             avg_fps=avg_fps,
             avg_latency_ms=avg_lat,
             avg_confidence=avg_conf,
-            engine_name=eng_name,
+            engine_name=stats.engine_name,
         )
         self.history_page.set_sessions(self.store.list_sessions())
         if not silent:
@@ -925,6 +925,7 @@ class SignFlowWindow(QMainWindow):
 
     def _on_auto_speak_toggled(self, checked: bool) -> None:
         self.config.auto_speak_words = checked
+        self.settings_page.auto_speak_chk.setChecked(checked)
         self.config.save()
 
     def _on_settings_applied(self, cfg: AppConfig) -> None:

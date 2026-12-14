@@ -202,17 +202,6 @@ class SigningGuidePanel(QFrame):
         )
         reference_layout.addWidget(self.description_label)
 
-        self.motion_label = QLabel(
-            "This letter involves movement in standard ASL. "
-            "Displaying this guide does not add movement "
-            "recognition to the model."
-        )
-        self.motion_label.setWordWrap(True)
-        self.motion_label.setStyleSheet(
-            "color: #92400E; font-size: 11px;"
-        )
-        reference_layout.addWidget(self.motion_label)
-
         body.addWidget(reference)
 
         self.toggle_btn.toggled.connect(self.set_expanded)
@@ -242,7 +231,6 @@ class SigningGuidePanel(QFrame):
         self.description_label.setText(
             ASL_SIGN_HINTS.get(letter, "Instructions unavailable.")
         )
-        self.motion_label.setVisible(letter in ("J", "Z"))
 
         self._refresh_large_reference()
 
@@ -279,12 +267,6 @@ class SigningGuidePanel(QFrame):
                 "font-size: 20px; color: #111827;"
             )
 
-            self._large_motion = QLabel()
-            self._large_motion.setWordWrap(True)
-            self._large_motion.setStyleSheet(
-                "font-size: 12px; color: #92400E;"
-            )
-
             close_btn = QPushButton("Close")
             close_btn.setObjectName("SecondaryButton")
             close_btn.clicked.connect(self._large_dialog.close)
@@ -292,7 +274,6 @@ class SigningGuidePanel(QFrame):
             layout.addWidget(self._large_letter)
             layout.addWidget(self._large_illustration, 1)
             layout.addWidget(self._large_description)
-            layout.addWidget(self._large_motion)
             layout.addWidget(close_btn, 0, Qt.AlignRight)
 
         self._refresh_large_reference()
@@ -314,10 +295,6 @@ class SigningGuidePanel(QFrame):
         self._large_description.setText(
             self.description_label.text()
         )
-        self._large_motion.setText(self.motion_label.text())
-        self._large_motion.setVisible(
-            self.selected_letter in ("J", "Z")
-        )
         layout = self._large_dialog.layout()
-        # Reserve enough room for wrapped instructions, including the J/Z note.
+        # Reserve enough room for wrapped instructions.
         self._large_dialog.setMinimumHeight(max(520, layout.minimumHeightForWidth(340)))

@@ -39,6 +39,7 @@ class SessionStats:
     confidence_sum: float = 0.0
     detections: int = 0
     min_fps: Optional[int] = None
+    engine_name: str = "YOLOv8 ASL"
     _second: int = 0
     _count: int = 0
 
@@ -124,7 +125,9 @@ class TranslationPipeline(QThread):
         self.stabilizer.reset()
         self.fps_history.clear()
         self.latency_history.clear()
-        self.stats = SessionStats()
+        # The user can select a different model after stopping, before saving.
+        model_path = self.detector.model_path
+        self.stats = SessionStats(engine_name=model_path.name) if model_path else SessionStats()
 
         stream = WebcamStream(
             camera_index=self.config.camera_index,
