@@ -26,3 +26,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["signflow*"]
+
+[tool.setuptools.package-data]
+signflow = ["assets/asl/*.svg", "assets/asl/CREDITS.md"]

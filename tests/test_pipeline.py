@@ -5,10 +5,12 @@ from __future__ import annotations
 import os
 import tempfile
 from pathlib import Path
+from string import ascii_uppercase
+from unittest.mock import patch
 
 import numpy as np
 
-from signflow.config import AppConfig, MODELS_DIR
+from signflow.config import ASL_SIGN_HINTS, AppConfig, MODELS_DIR
 from signflow.core.detector import VisionDetector, draw_detection_overlay
 from signflow.core.stabilizer import Detection, PredictionStabilizer
 from signflow.core.storage import SessionStore
@@ -97,6 +99,42 @@ def test_tts_worker_lifecycle() -> None:
     tts.stop()
 
 
+def test_illustrated_signing_guide() -> None:
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PySide6.QtWidgets import QApplication
+    from signflow.ui.widgets import signing_guide_panel as guide
+
+    app = QApplication.instance() or QApplication([])
+    panel = guide.SigningGuidePanel()
+    panel.show()
+    panel.toggle_btn.click()
+    panel.open_large_reference()
+    try:
+        assert not panel._large_dialog.isModal()
+        for letter in ascii_uppercase:
+            panel.letter_buttons[letter].click()
+            app.processEvents()
+            for view in (panel.illustration, panel._large_illustration):
+                assert view.image.isVisible()
+                assert view.image.renderer().isValid()
+                assert view.image.accessibleDescription() == ASL_SIGN_HINTS[letter]
+            assert panel._large_letter.text() == panel.letter_label.text() == letter
+            assert panel._large_description.text() == panel.description_label.text() == ASL_SIGN_HINTS[letter]
+            assert panel._large_motion.isVisible() == (letter in "JZ")
+
+        with tempfile.TemporaryDirectory() as empty, patch.object(guide, "ASL_IMAGE_DIR", Path(empty)):
+            panel.letter_buttons["B"].click()
+            assert panel.illustration.unavailable.isVisible()
+            assert panel._large_illustration.unavailable.isVisible()
+            assert panel._large_description.text() == ASL_SIGN_HINTS["B"]
+        panel.letter_buttons["C"].click()
+        assert panel.illustration.image.isVisible()
+        assert panel._large_illustration.image.isVisible()
+    finally:
+        panel._large_dialog.close()
+        panel.close()
+
+
 def test_ui_pages_offscreen() -> None:
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     from PySide6.QtWidgets import QApplication
@@ -123,5 +161,6 @@ if __name__ == "__main__":
         test_detector_and_overlay()
         test_session_store_and_config_roundtrip(tmp)
         test_tts_worker_lifecycle()
+        test_illustrated_signing_guide()
         test_ui_pages_offscreen()
     print("All SignFlow tests passed!")

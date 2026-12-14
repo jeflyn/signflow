@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
@@ -509,10 +509,26 @@ class SignFlowWindow(QMainWindow):
         self.live_side_scroll.setMinimumWidth(340)
         self.live_side_scroll.setMaximumWidth(405)
         self.live_side_scroll.setWidget(wrapper)
+        self.signing_guide_panel.toggle_btn.toggled.connect(self._reveal_guide)
+        self.signing_guide_panel.letter_group.buttonClicked.connect(
+            self._reveal_reference
+        )
 
         main_lay.addWidget(self.live_side_scroll, 3)
 
         return page
+
+    def _reveal_guide(self, expanded: bool) -> None:
+        if expanded:
+            # Let the scroll area recalculate its range after the panel opens.
+            QTimer.singleShot(0, lambda: self.live_side_scroll.ensureWidgetVisible(
+                self.signing_guide_panel, 0, 8
+            ))
+
+    def _reveal_reference(self) -> None:
+        QTimer.singleShot(0, lambda: self.live_side_scroll.ensureWidgetVisible(
+            self.signing_guide_panel.reference, 0, 8
+        ))
 
     def _init_vision_engine(self) -> None:
         self._populate_engine_combo()
