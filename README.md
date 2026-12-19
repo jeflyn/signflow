@@ -1,6 +1,6 @@
 # SignFlow — Real-Time Sign Language Alphabet Translator
 
-SignFlow is a real-time American Sign Language (ASL) alphabet translator desktop application built with **YOLOv8 / YOLO11 (Ultralytics)**, **OpenCV**, **PySide6**, and **offline Text-to-Speech (Windows SAPI5 / pyttsx3)**.
+SignFlow is a real-time American Sign Language (ASL) alphabet translator desktop application built with **YOLOv8**, **OpenCV**, **PySide6**, and **offline Text-to-Speech (Windows SAPI5 / pyttsx3)**.
 
 ## Features
 - **Live ASL Recognition**: Uses a webcam to capture hand signs and recognise American Sign Language (ASL) letters instantly.
